@@ -118,6 +118,7 @@ h1 { font-family: 'Space Grotesk', system-ui, sans-serif; font-size: 1.15rem; ma
 button.act { border: none; border-radius: 99px; padding: 6px 12px; font-size: 0.74rem; font-weight: 700; cursor: pointer; white-space: nowrap; }
 button.act.assign { background: var(--accent); color: white; }
 button.act.remove { background: var(--surface); color: var(--fg); border: 1px solid var(--border); }
+button.export { display: block; width: 100%; border: none; border-radius: 12px; padding: 13px 16px; font-size: 0.88rem; font-weight: 700; cursor: pointer; background: var(--accent); color: white; }
 button.act:disabled { opacity: 0.5; cursor: default; }
 .loading, .error { font-size: 0.85rem; color: var(--muted); padding: 20px 0; }
 .error { color: var(--warn-fg); }
@@ -147,6 +148,11 @@ const ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsI
 const SHARED_TOKEN = 'ccbe10cc-2990-4b6c-98fc-c7809a0d87a3';
 
 const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+
+// Label and 24-hour times used in the export. These mirror the Emergency
+// unit's shift definitions; the state endpoint doesn't return times.
+const EXPORT_DAY = { label: 'Dx', start: '07:30', end: '19:45' };
+const EXPORT_NIGHT = { label: 'Night', start: '19:30', end: '07:45' };
 
 let state = null;
 let selected = null; // { programId, date }
@@ -338,7 +344,41 @@ function renderCombined(groups) {
   html += '</div>';
 
   html += '</div>';
+  html += '<button type="button" class="export" data-export>Export schedule</button>';
   return html;
+}
+
+// One row per assigned shift, sorted by name then date, e.g.
+// "Emma","Jan 11 Dx 07:30-19:45". Skips stat/blocked days, same as the
+// filled count does.
+function buildExportCsv(board) {
+  const rows = [];
+  for (const g of board.groups) {
+    for (const d of g.days) {
+      if (d.isStatHoliday || d.isBlocked) continue;
+      for (const c of d.cells) {
+        if (c.status === 'assigned') rows.push({ name: c.name || '', date: d.date, shift: c.type === board.nightType ? EXPORT_NIGHT : EXPORT_DAY });
+      }
+    }
+  }
+  rows.sort((a, b) => a.name.localeCompare(b.name) || a.date.localeCompare(b.date) || a.shift.start.localeCompare(b.shift.start));
+  const quote = (v) => '"' + String(v).replace(/"/g, '""') + '"';
+  const lines = rows.map((r) => {
+    const when = MONTH_NAMES[Number(r.date.slice(5, 7)) - 1].slice(0, 3) + ' ' + r.date.slice(8, 10);
+    return quote(r.name) + ',' + quote(when + ' ' + r.shift.label + ' ' + r.shift.start + '-' + r.shift.end);
+  });
+  return ['"Staff name","Shift"', ...lines].join('\r\n') + '\r\n';
+}
+
+function downloadExport() {
+  const url = URL.createObjectURL(new Blob(['\ufeff' + buildExportCsv(state)], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'REDEP schedule.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 function meterColor(assigned) {
@@ -405,6 +445,8 @@ function render() {
   if (!state) return;
   const app = document.getElementById('app');
   app.innerHTML = renderCombined(state.groups);
+
+  app.querySelector('[data-export]').addEventListener('click', downloadExport);
 
   app.querySelectorAll('.month-scroll').forEach((el) => {
     const month = el.dataset.month;
